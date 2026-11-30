@@ -91,3 +91,7 @@ config.example
 
 To add a brand, drop `share/cls/<brand>.cls` (built on `style/workingpaper`, as
 `ochna.cls` is) and its logo into `share/logos/`, then re-run `install.sh`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The logos in `share/logos/` belong to their owners and are not covered.
