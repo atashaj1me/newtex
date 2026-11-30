@@ -1,0 +1,8 @@
+# newtex defaults. install.sh copies this to ~/.config/newtex/config.
+# Shell-sourced; edit freely.
+NEWTEX_AUTHOR_NAME="Your Name"
+NEWTEX_AUTHOR_AFFIL="Fulbright University Vietnam, Ho Chi Minh City, Vietnam"
+NEWTEX_AUTHOR_EMAIL="you@example.com"
+NEWTEX_DEFAULT_CLASS="fulbright"        # see: newtex classes
+NEWTEX_DEFAULT_ENGINE="pdf"             # pdf | xe | lua  (xe for xeCJK/fontspec)
+NEWTEX_DEFAULT_CLASSIFICATION="Classification: Working Paper"

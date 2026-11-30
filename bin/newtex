@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+#
+# newtex -- scaffold a self-contained LaTeX working-paper project anywhere.
+#
+# Usage:
+#   newtex new "Paper Title" [options]   create <year>-<Title>/ in the current dir
+#   newtex "Paper Title" [options]       same as `new`
+#   newtex                               fully interactive `new`
+#   newtex update [DIR]                  refresh DIR/style/ from the installed kit
+#   newtex classes                       list available brand classes
+#   newtex --help
+#
+# Options for `new`:
+#   --slides                beamer slide deck instead of a paper
+#                           (class defaults to fulbright-slides)
+#   --class NAME            brand class (see `newtex classes`)
+#   --engine pdf|xe|lua     LaTeX engine (default from config; xe for CJK/fontspec)
+#   --classification TEXT   masthead classification line
+#   --subject TEXT          masthead subject line ("" = omit)
+#   --year YYYY             folder-name year prefix (default: this year)
+#   --folder NAME           folder name (default: <year>-<Title>)
+#   --dir PATH              parent directory (default: current directory)
+#   --defaults              never prompt; use defaults/flags
+#   --build / --no-build    run a test build afterwards (default: ask / no)
+#
+# Each project carries its own copy of the class files (style/), its own
+# references.bib, and a latexmk setup -- nothing points outside the folder.
+#
+# Author defaults live in ~/.config/newtex/config (see config.example).
+
+set -euo pipefail
+# bash 5.2 expands & in ${var//pat/rep}; keep replacements literal.
+shopt -u patsub_replacement 2>/dev/null || true
+
+# ------------------------------------------------------------- locations
+SELF="$0"
+while [[ -L $SELF ]]; do
+  TARGET="$(readlink "$SELF")"
+  [[ $TARGET == /* ]] || TARGET="$(dirname "$SELF")/$TARGET"
+  SELF="$TARGET"
+done
+SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+
+# Installed kit first; fall back to the source tree (bin/../share).
+if [[ -n ${NEWTEX_HOME:-} ]]; then
+  SHARE="$NEWTEX_HOME"
+elif [[ -d $HOME/.local/share/newtex/cls ]]; then
+  SHARE="$HOME/.local/share/newtex"
+else
+  SHARE="$(dirname "$SCRIPT_DIR")/share"
+fi
+CLS_DIR="$SHARE/cls"
+PRE_DIR="$SHARE/preamble"
+LOGO_DIR="$SHARE/logos"
+TPL_DIR="$SHARE/template"
+
+CONF_FILE="${NEWTEX_CONFIG:-$HOME/.config/newtex/config}"
+[[ -f $CONF_FILE ]] || CONF_FILE="$(dirname "$SCRIPT_DIR")/config.example"
+
+die()  { printf 'newtex: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,29p' "$SELF" | sed 's/^# \{0,1\}//'; }
+
+check_kit() {
+  [[ -d $CLS_DIR && -f $CLS_DIR/workingpaper.cls ]] || die "kit missing: $CLS_DIR (run install.sh)"
+  [[ -f $PRE_DIR/math-macros.tex ]]                   || die "kit missing: $PRE_DIR/math-macros.tex"
+  local f
+  for f in main.tex slides.tex Makefile latexmkrc gitignore references.bib; do
+    [[ -f $TPL_DIR/$f ]] || die "kit missing: $TPL_DIR/$f"
+  done
+}
+
+# Paper classes = cls/*.cls minus the workingpaper base and *-slides.
+list_classes() {
+  local f name
+  for f in "$CLS_DIR"/*.cls; do
+    name="$(basename "$f" .cls)"
+    [[ $name == workingpaper || $name == *-slides ]] && continue
+    printf '%s\n' "$name"
+  done
+}
+
+# Slide classes = cls/*-slides.cls (standalone beamer classes).
+list_slide_classes() {
+  local f
+  for f in "$CLS_DIR"/*-slides.cls; do
+    [[ -e $f ]] && basename "$f" .cls
+  done
+  return 0
+}
+
+# vendor_style <dest-project-dir> <class>: copy class, base (papers
+# only), macros, logo.
+vendor_style() {
+  local dest="$1" class="$2" logo
+  mkdir -p "$dest/style"
+  cp "$CLS_DIR/$class.cls" "$dest/style/"
+  [[ $class == *-slides ]] || cp "$CLS_DIR/workingpaper.cls" "$dest/style/"
+  cp "$PRE_DIR/math-macros.tex" "$dest/style/"
+  # every logo the class names: \logofile (papers), \titlelogo and
+  # \footerlogo (slides)
+  while IFS= read -r logo; do
+    if [[ -n $logo && -f $LOGO_DIR/$logo ]]; then
+      cp "$LOGO_DIR/$logo" "$dest/style/"
+    fi
+  done < <(sed -nE 's/^[[:space:]]*\\(logofile|titlelogo|footerlogo)\{([^}]*)\}.*/\2/p' "$CLS_DIR/$class.cls")
+}
+
+engine_mode() {  # pdf|xe|lua -> latexmk $pdf_mode
+  case $1 in
+    pdf) echo 1 ;; xe) echo 5 ;; lua) echo 4 ;;
+    *) die "unknown engine '$1' (pdf, xe or lua)" ;;
+  esac
+}
+
+# ----------------------------------------------------------- subcommands
+cmd_classes() {
+  check_kit
+  echo "Paper classes:";  list_classes | sed 's/^/  /'
+  echo "Slide classes (--slides):"; list_slide_classes | sed 's/^/  /'
+}
+
+cmd_update() {
+  check_kit
+  local dir="${1:-.}" class
+  [[ -f $dir/main.tex ]] || die "no main.tex in $dir"
+  class="$(sed -n 's/^[[:space:]]*\\documentclass\(\[[^]]*\]\)\{0,1\}{style\/\([^}]*\)}.*/\2/p' "$dir/main.tex" | head -1)"
+  [[ -n $class ]] || die "main.tex does not use \\documentclass{style/<class>}"
+  [[ -f $CLS_DIR/$class.cls ]] || die "class '$class' not in kit"
+  vendor_style "$dir" "$class"
+  echo "Updated $dir/style/ ($class.cls, math-macros.tex$([[ $class == *-slides ]] || echo ', workingpaper.cls'))"
+}
+
+cmd_new() {
+  local TITLE="" CLASS="" ENGINE="" CLASSIFICATION="" SUBJECT="" YEAR="" FOLDER="" BUILD=""
+  local PARENT="$PWD" SUBJECT_SET=0 FORCE_DEFAULTS=0 SLIDES=0
+
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --help|-h)        usage; exit 0 ;;
+      --slides)         SLIDES=1; shift ;;
+      --class)          CLASS="${2:?--class needs a value}"; shift 2 ;;
+      --engine)         ENGINE="${2:?--engine needs a value}"; shift 2 ;;
+      --classification) CLASSIFICATION="${2:?--classification needs a value}"; shift 2 ;;
+      --subject)        SUBJECT="${2-}"; SUBJECT_SET=1; shift 2 ;;
+      --year)           YEAR="${2:?--year needs a value}"; shift 2 ;;
+      --folder)         FOLDER="${2:?--folder needs a value}"; shift 2 ;;
+      --dir)            PARENT="${2:?--dir needs a value}"; shift 2 ;;
+      --defaults)       FORCE_DEFAULTS=1; shift ;;
+      --build)          BUILD=yes; shift ;;
+      --no-build)       BUILD=no; shift ;;
+      --*)              die "unknown flag: $1 (see --help)" ;;
+      *)                [[ -z $TITLE ]] || die "unexpected argument: $1"
+                        TITLE="$1"; shift ;;
+    esac
+  done
+
+  check_kit
+  [[ -d $PARENT ]] || die "no such directory: $PARENT"
+  PARENT="$(cd "$PARENT" && pwd)"
+
+  # ------------------------------------------------------------ config
+  NEWTEX_AUTHOR_NAME="" NEWTEX_AUTHOR_AFFIL="" NEWTEX_AUTHOR_EMAIL=""
+  NEWTEX_DEFAULT_CLASS="fulbright"
+  NEWTEX_DEFAULT_ENGINE="pdf"
+  NEWTEX_DEFAULT_CLASSIFICATION="Classification: Working Paper"
+  # shellcheck disable=SC1090
+  [[ -f $CONF_FILE ]] && source "$CONF_FILE"
+  [[ -n $NEWTEX_AUTHOR_NAME ]] || die "NEWTEX_AUTHOR_NAME unset; edit $CONF_FILE"
+
+  # ----------------------------------------------------------- prompts
+  local INTERACTIVE=0
+  [[ -t 0 ]] && INTERACTIVE=1
+  (( FORCE_DEFAULTS )) && INTERACTIVE=0
+
+  ask() {  # ask <prompt> <default> -> REPLY
+    local prompt="$1" default="$2"
+    if (( INTERACTIVE )); then
+      if [[ -n $default ]]; then read -r -p "$prompt [$default]: " REPLY
+      else read -r -p "$prompt: " REPLY; fi
+      [[ -n $REPLY ]] || REPLY="$default"
+    else
+      REPLY="$default"
+    fi
+  }
+
+  if [[ -z $TITLE ]]; then
+    (( INTERACTIVE )) || die "a title is required (pass it as the first argument)"
+    while [[ -z $TITLE ]]; do ask "Paper title" ""; TITLE="$REPLY"; done
+  fi
+
+  if [[ -z $CLASS ]]; then
+    if (( SLIDES )); then
+      if (( INTERACTIVE )); then
+        echo "Available slide classes:"; list_slide_classes | sed 's/^/  - /'
+      fi
+      ask "Slide class" "${NEWTEX_DEFAULT_SLIDE_CLASS:-fulbright-slides}"; CLASS="$REPLY"
+    else
+      if (( INTERACTIVE )); then
+        echo "Available brand classes:"; list_classes | sed 's/^/  - /'
+      fi
+      ask "Brand class" "$NEWTEX_DEFAULT_CLASS"; CLASS="$REPLY"
+    fi
+  fi
+  [[ $CLASS != workingpaper ]] || die "workingpaper is the internal base class; pick a brand class"
+  [[ -f $CLS_DIR/$CLASS.cls ]] || die "no such class '$CLASS' (try: newtex classes)"
+  if (( SLIDES )) && [[ $CLASS != *-slides ]]; then
+    die "'$CLASS' is a paper class; --slides needs a *-slides class (try: newtex classes)"
+  fi
+  if (( ! SLIDES )) && [[ $CLASS == *-slides ]]; then SLIDES=1; fi
+
+  if [[ -z $ENGINE ]]; then
+    ask "Engine (pdf / xe / lua)" "$NEWTEX_DEFAULT_ENGINE"; ENGINE="$REPLY"
+  fi
+  local PDF_MODE; PDF_MODE="$(engine_mode "$ENGINE")"
+
+  if [[ -z $CLASSIFICATION ]]; then
+    ask "Classification masthead line" "$NEWTEX_DEFAULT_CLASSIFICATION"; CLASSIFICATION="$REPLY"
+  fi
+  if (( ! SUBJECT_SET && ! SLIDES )); then
+    ask "Subject masthead line (empty = omit)" ""; SUBJECT="$REPLY"
+  fi
+
+  [[ -n $YEAR ]] || YEAR="$(date +%Y)"
+  if [[ -z $FOLDER ]]; then ask "Folder name" "$YEAR-$TITLE"; FOLDER="$REPLY"; fi
+  case $FOLDER in */*|.|..|"") die "invalid folder name: '$FOLDER'" ;; esac
+
+  local DEST="$PARENT/$FOLDER"
+  [[ ! -e $DEST ]] || die "refusing to overwrite existing path: $DEST"
+
+  # ---------------------------------------------------------- scaffold
+  local AUTHOR_BLOCK CLASSIFICATION_LINE SUBJECT_LINE CONTENT RC
+  AUTHOR_BLOCK="\\author{$NEWTEX_AUTHOR_NAME \\\\
+  \\small{$NEWTEX_AUTHOR_AFFIL \\\\
+         \\textit{$NEWTEX_AUTHOR_EMAIL}}}"
+  CLASSIFICATION_LINE="\\classification{$CLASSIFICATION}"
+  if [[ -n $SUBJECT ]]; then SUBJECT_LINE="\\subject{$SUBJECT}"
+  else SUBJECT_LINE="% \\subject{Course: ...}   % uncomment to add a subject line"; fi
+
+  local TPL_MAIN="$TPL_DIR/main.tex"
+  (( SLIDES )) && TPL_MAIN="$TPL_DIR/slides.tex"
+  CONTENT="$(cat "$TPL_MAIN")"
+  CONTENT="${CONTENT//\{\{TITLE\}\}/$TITLE}"
+  CONTENT="${CONTENT//\{\{CLASS\}\}/$CLASS}"
+  CONTENT="${CONTENT//\{\{CLASSIFICATION_LINE\}\}/$CLASSIFICATION_LINE}"
+  CONTENT="${CONTENT//\{\{SUBJECT_LINE\}\}/$SUBJECT_LINE}"
+  CONTENT="${CONTENT//\{\{AUTHOR_BLOCK\}\}/$AUTHOR_BLOCK}"
+  CONTENT="${CONTENT//\{\{AUTHOR_NAME\}\}/$NEWTEX_AUTHOR_NAME}"
+  CONTENT="${CONTENT//\{\{AUTHOR_AFFIL\}\}/$NEWTEX_AUTHOR_AFFIL}"
+  CONTENT="${CONTENT//\{\{AUTHOR_EMAIL\}\}/$NEWTEX_AUTHOR_EMAIL}"
+
+  RC="$(cat "$TPL_DIR/latexmkrc")"
+  RC="${RC//\{\{PDF_MODE\}\}/$PDF_MODE}"
+
+  mkdir -p "$DEST/graphs"
+  touch "$DEST/graphs/.gitkeep"
+  printf '%s\n' "$CONTENT" > "$DEST/main.tex"
+  printf '%s\n' "$RC" > "$DEST/.latexmkrc"
+  cp "$TPL_DIR/Makefile" "$DEST/Makefile"
+  cp "$TPL_DIR/gitignore" "$DEST/.gitignore"
+  cp "$TPL_DIR/references.bib" "$DEST/references.bib"
+  vendor_style "$DEST" "$CLASS"
+
+  echo
+  echo "Created project: $DEST"
+  echo "  main.tex        (class: $CLASS, engine: $ENGINE, author: $NEWTEX_AUTHOR_NAME <$NEWTEX_AUTHOR_EMAIL>)"
+  echo "  references.bib  (this paper's bibliography)"
+  echo "  style/          (vendored class + macros; refresh with: newtex update)"
+  echo "  Makefile        (make / make watch / make quick / make clean)"
+  echo "  graphs/         (paper-local figures)"
+
+  if [[ -z $BUILD ]]; then
+    if (( INTERACTIVE )); then
+      read -r -p "Run a test build now? [y/N]: " REPLY
+      [[ $REPLY == [yY]* ]] && BUILD=yes || BUILD=no
+    else
+      BUILD=no
+    fi
+  fi
+  if [[ $BUILD == yes ]]; then
+    echo; echo "Building (latexmk) ..."
+    if (cd "$DEST" && latexmk main.tex) >"$DEST/build-test.log" 2>&1; then
+      echo "Build OK -> $DEST/main.pdf"; rm -f "$DEST/build-test.log"
+    else
+      echo "Build FAILED -- see $DEST/build-test.log" >&2; exit 1
+    fi
+  fi
+
+  echo
+  echo "Next steps:"
+  echo "  cd \"$DEST\""
+  echo "  make            # or: make watch"
+}
+
+# --------------------------------------------------------------- dispatch
+case "${1-}" in
+  -h|--help|help) usage ;;
+  classes|--list-classes) shift; cmd_classes ;;
+  update)  shift; cmd_update "$@" ;;
+  new)     shift; cmd_new "$@" ;;
+  *)       cmd_new "$@" ;;
+esac

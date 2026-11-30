@@ -1,0 +1,59 @@
+\documentclass{style/{{CLASS}}}
+% Preamble fragment (utility math macros).
+\input{style/math-macros}
+
+% Paper-local package additions (uncomment as needed).
+% \usepackage{longtable}
+% \usepackage{multirow}
+% \usepackage{threeparttable}
+
+% Paper-local masthead overrides (brand defaults live in the class).
+{{CLASSIFICATION_LINE}}
+{{SUBJECT_LINE}}
+
+\title{{{TITLE}}}
+{{AUTHOR_BLOCK}}
+\date{\today}
+
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+  % One paragraph: question, method, headline result.
+  TODO: abstract.
+\end{abstract}
+
+\section{Introduction}
+% Motivation, literature hook, contribution, roadmap paragraph.
+
+
+\section{Model}
+% Environment, agents, timing, equilibrium definition.
+
+
+\section{Results}
+% Propositions / calibration / simulation output.
+
+% Example figure block (graphs/ holds paper-local figures):
+% \begin{figure}[h]
+%   \centering
+%   \includegraphics[scale = 0.60]{graphs/fig1.pdf}
+%   \caption{Caption here}
+%   \begin{minipage}{0.85\linewidth}
+%     \footnotesize\textit{Source:} Data source and construction notes.
+%   \end{minipage}
+%   \label{fig:1}
+% \end{figure}
+
+
+\section{Conclusion}
+% Findings, limitations, next steps.
+
+
+% =====================================================================
+%  Bibliography
+% =====================================================================
+\bibliography{references}   % references.bib in this folder
+
+\end{document}
